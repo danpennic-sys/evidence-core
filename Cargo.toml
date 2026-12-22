@@ -1,7 +1,16 @@
 [workspace]
 members = [
     "evidence_core",
+]
+# D-6 cleanup: stripe-service is a consumer/service, not the evidence
+# implementation. Excluded from the workspace so `cargo test` (workspace)
+# does not pull its OpenSSL/reqwest dependency tree. Code is NOT deleted;
+# build it explicitly in an environment with pkg-config/libssl-dev.
+exclude = [
     "stripe-service",
+]
+default-members = [
+    "evidence_core",
 ]
 resolver = "2"
 
