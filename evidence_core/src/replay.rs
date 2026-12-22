@@ -92,6 +92,7 @@ pub fn replay(history: &[ReplayEvent]) -> ReplayReport {
     let mut unverified = false;
     // Head of the post-break segment, chained but unverified.
     let mut segment_head: Option<String> = None;
+    let mut current_break: Option<usize> = None;
 
     for (position, event) in history.iter().enumerate() {
         let raw = match event {
@@ -99,13 +100,14 @@ pub fn replay(history: &[ReplayEvent]) -> ReplayReport {
                 let id = serde_json::from_str::<serde_json::Value>(raw)
                     .ok()
                     .and_then(|v| v.get("id")?.as_str().map(str::to_string));
-                if let Some(id) = &id {
-                    states.entry(id.clone()).or_insert(DerivedState::Pending);
-                }
+                let entry_state = match &id {
+                    Some(id) => *states.entry(id.clone()).or_insert(DerivedState::Pending),
+                    None => DerivedState::Pending,
+                };
                 entries.push(ReplayEntry {
                     position,
                     id,
-                    state: DerivedState::Pending,
+                    state: entry_state,
                     unverified_history: unverified,
                     reason: None,
                 });
@@ -122,7 +124,7 @@ pub fn replay(history: &[ReplayEvent]) -> ReplayReport {
                     .ok()
                     .and_then(|v| v.get("id")?.as_str().map(str::to_string));
                 if let Some(id) = &id {
-                    states.insert(id.clone(), DerivedState::Rejected);
+                    states.entry(id.clone()).or_insert(DerivedState::Rejected);
                 }
                 entries.push(ReplayEntry {
                     position,
@@ -142,6 +144,9 @@ pub fn replay(history: &[ReplayEvent]) -> ReplayReport {
         if !linked {
             if first_break.is_none() {
                 first_break = Some(position);
+            }
+            if current_break.is_none() {
+                current_break = Some(position);
             }
             unverified = true;
             states.insert(rec.id.clone(), DerivedState::Corrupt);
@@ -164,12 +169,47 @@ pub fn replay(history: &[ReplayEvent]) -> ReplayReport {
         // Admitted and linked. Apply transition semantics.
         let mut entry_state = DerivedState::Admitted;
         let mut reason = None;
+        // Duplicate admitted id: identity forgery / ambiguity. Reject
+        // the event; head does not advance (fail closed).
+        if matches!(states.get(&rec.id),
+            Some(DerivedState::Admitted | DerivedState::Withdrawn
+                 | DerivedState::Superseded | DerivedState::Corrupt)) {
+            entry_state = DerivedState::Rejected;
+            reason = Some(format!("duplicate record id {}", rec.id));
+        }
+        // Transition validity: target must exist, be Admitted, not
+        // self, and the transition must be in verified history.
+        // Terminal states never flip; ghosts never materialize.
+        if entry_state == DerivedState::Admitted
+            && matches!(rec.typ.as_str(), "withdrawal" | "supersession") {
+            match target_of(&rec) {
+                None => {
+                    entry_state = DerivedState::Rejected;
+                    reason = Some("transition without string target".into());
+                }
+                Some(t) if t == rec.id => {
+                    entry_state = DerivedState::Rejected;
+                    reason = Some("transition targets itself".into());
+                }
+                Some(t) if unverified => {
+                    entry_state = DerivedState::Rejected;
+                    reason = Some(format!(
+                        "transition on {t} in unverified history not applied"));
+                }
+                Some(t) if states.get(&t) != Some(&DerivedState::Admitted) => {
+                    entry_state = DerivedState::Rejected;
+                    reason = Some(format!(
+                        "transition target {t} not Admitted: {:?}",
+                        states.get(&t)));
+                }
+                _ => {}
+            }
+        }
+        if entry_state == DerivedState::Admitted {
         match rec.typ.as_str() {
             "withdrawal" => {
                 if let Some(target) = target_of(&rec) {
-                    if states.get(&target) != Some(&DerivedState::Corrupt) {
-                        states.insert(target, DerivedState::Withdrawn);
-                    }
+                    states.insert(target, DerivedState::Withdrawn);
                 }
             }
             "supersession" => {
@@ -181,9 +221,7 @@ pub fn replay(history: &[ReplayEvent]) -> ReplayReport {
                         ));
                     } else {
                         successors.insert(target.clone(), rec.id.clone());
-                        if states.get(&target) != Some(&DerivedState::Corrupt) {
-                            states.insert(target, DerivedState::Superseded);
-                        }
+                        states.insert(target, DerivedState::Superseded);
                     }
                 }
             }
@@ -194,11 +232,14 @@ pub fn replay(history: &[ReplayEvent]) -> ReplayReport {
                     p.get("last_verified_hash").and_then(|v| v.as_str())
                         == Some(head.as_str())
                         && p.get("break_position").and_then(|v| v.as_u64())
-                            == first_break.map(|n| n as u64)
+                            == current_break.map(|n| n as u64)
                 });
-                if ok {
+                if ok && unverified {
                     unverified = false;
                     segment_head = None;
+                    current_break = None;
+                } else if ok {
+                    reason = Some("re-anchor with no open break".into());
                 } else if unverified {
                     reason = Some(
                         "re-anchor does not reference last verified hash + break"
@@ -207,6 +248,7 @@ pub fn replay(history: &[ReplayEvent]) -> ReplayReport {
                 }
             }
             _ => {}
+        }
         }
 
         let entry_unverified = unverified;
