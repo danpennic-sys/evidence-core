@@ -1,6 +1,7 @@
 //! evidence_core — EvidencePack + verify + admit + SignedAtom chain + founding keys.
 
 pub mod admit;
+pub mod d3_jcs;
 pub mod atom;
 pub mod keys;
 pub mod verify;

@@ -1,0 +1,183 @@
+{
+  "version": "r0.2",
+  "suite": "cag-jcs-sha256",
+  "status": "APPROVED by Daniel 2026-12-21 ('Approved', following fix-and-retest 17/17 PASS). Scope: this vector file only; OP-EVIDENCE-001 document approval and D-4-D-9 remain open.",
+  "supersedes": "cag-jcs-sha256-r0.1.vectors.json sha256 24c2a10bb1f91ad49c4b857a1d30fe9105593fb62987b04ac3cc23dace71701e (original preserved unedited)",
+  "description": "Layer jcs: RFC8785 canonical + plain SHA-256. Layer record: OP-EVIDENCE-001 D-3 fields, SHA-256 over OP-EVIDENCE-RECORD-v1+LF prefix || JCS without hash field.",
+  "vectors": [
+    {
+      "id": "empty-object",
+      "layer": "jcs",
+      "input": {},
+      "canonical": "{}",
+      "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+      "record_admission": "n/a-not-a-record",
+      "note": "generic JCS smoke only"
+    },
+    {
+      "id": "simple",
+      "layer": "jcs",
+      "input": {
+        "b": 2,
+        "a": 1
+      },
+      "canonical": "{\"a\":1,\"b\":2}",
+      "sha256": "43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777",
+      "record_admission": "n/a-not-a-record",
+      "note": "generic JCS smoke only"
+    },
+    {
+      "id": "nested",
+      "layer": "jcs",
+      "input": {
+        "z": {
+          "b": 2,
+          "a": 1
+        },
+        "a": [
+          3,
+          1
+        ]
+      },
+      "canonical": "{\"a\":[3,1],\"z\":{\"a\":1,\"b\":2}}",
+      "sha256": "cd6cd28a447fb2816f277c9bb6b243ca6d206ec3386754c46ce75e5ff802dfa3",
+      "record_admission": "n/a-not-a-record",
+      "note": "generic JCS smoke only"
+    },
+    {
+      "id": "null-bool",
+      "layer": "jcs",
+      "input": {
+        "n": null,
+        "t": true,
+        "f": false
+      },
+      "canonical": "{\"f\":false,\"n\":null,\"t\":true}",
+      "sha256": "22e00dc2f7b01420f940fbdbfbdf34fa0667cc6500186495023ba37722cbd05e",
+      "record_admission": "n/a-not-a-record",
+      "note": "generic JCS smoke only"
+    },
+    {
+      "id": "number-jcs-corrected",
+      "layer": "jcs",
+      "input": {
+        "n": 1.0,
+        "e": 1e-07
+      },
+      "canonical": "{\"e\":1e-7,\"n\":1}",
+      "sha256": "45db5c56195939899aff678be170aa67ed76ac7541ae66ed91bfa38582957586",
+      "record_admission": "reject",
+      "note": "RFC8785/ECMAScript formatting; R-6.1.4 rejects fraction/exponent tokens at record admission"
+    },
+    {
+      "id": "unicode-jcs",
+      "layer": "jcs",
+      "input": {
+        "é": "café",
+        "😀": "emoji"
+      },
+      "canonical": "{\"é\":\"café\",\"😀\":\"emoji\"}",
+      "sha256": "72da3660f9df9aeb415aa0bf86b62c6792c6798fed6bd938fc51130551b6a302",
+      "record_admission": "reject",
+      "note": "R-6.1.5 printable-ASCII field names; reject at record admission"
+    },
+    {
+      "id": "record-appendix-b2-hash-only",
+      "layer": "record",
+      "input": {
+        "canon": "jcs-sha256-r0.1",
+        "note": "genesis",
+        "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+        "schema": "demo.1",
+        "type": "demo.record"
+      },
+      "canonical": "{\"canon\":\"jcs-sha256-r0.1\",\"note\":\"genesis\",\"prev\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"schema\":\"demo.1\",\"type\":\"demo.record\"}",
+      "sha256_prefixed": "fdc7fe45bc93e416f55d9042c79e591313ef5b29f78895079dff2b27cb9f7acc",
+      "record_admission": "reject",
+      "note": "Appendix B.2; hash arithmetic only, missing id/admitted_at/hash/payload, unknown note"
+    },
+    {
+      "id": "record-d3-minimal",
+      "layer": "record",
+      "input": {
+        "admitted_at": "2026-12-21T23:11:55Z",
+        "canon": "jcs-sha256-r0.1",
+        "id": "rec-0001",
+        "payload": {
+          "note": "genesis"
+        },
+        "prev": "0000000000000000000000000000000000000000000000000000000000000000",
+        "schema": "op-evidence.record.1",
+        "type": "demo.record",
+        "hash": "e09fddcb070287ec6fd765aed388d7de0be05455c2468ca22d3e2ca50e1a28ab"
+      },
+      "canonical_without_hash": "{\"admitted_at\":\"2026-12-21T23:11:55Z\",\"canon\":\"jcs-sha256-r0.1\",\"id\":\"rec-0001\",\"payload\":{\"note\":\"genesis\"},\"prev\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"schema\":\"op-evidence.record.1\",\"type\":\"demo.record\"}",
+      "sha256_prefixed": "e09fddcb070287ec6fd765aed388d7de0be05455c2468ca22d3e2ca50e1a28ab",
+      "record_admission": "accept",
+      "note": "D-3 field names; hash field excluded, canon retained"
+    },
+    {
+      "id": "reject-duplicate-keys",
+      "layer": "record",
+      "raw_input": "{\"id\":\"a\",\"id\":\"b\"}",
+      "record_admission": "reject",
+      "rule": "R-6.1.3"
+    },
+    {
+      "id": "reject-fraction-token",
+      "layer": "record",
+      "raw_input": "{\"n\":1.0}",
+      "record_admission": "reject",
+      "rule": "R-6.1.4"
+    },
+    {
+      "id": "reject-exponent-token",
+      "layer": "record",
+      "raw_input": "{\"n\":1e-07}",
+      "record_admission": "reject",
+      "rule": "R-6.1.4"
+    },
+    {
+      "id": "reject-negative-zero",
+      "layer": "record",
+      "raw_input": "{\"n\":-0}",
+      "record_admission": "reject",
+      "rule": "R-6.1.4"
+    },
+    {
+      "id": "reject-non-ascii-field",
+      "layer": "record",
+      "raw_input": "{\"é\":1}",
+      "record_admission": "reject",
+      "rule": "R-6.1.5"
+    },
+    {
+      "id": "reject-unknown-field",
+      "layer": "record",
+      "raw_input": "{\"admitted_at\":\"2026-12-21T23:11:55Z\",\"approved_by_client\":true,\"canon\":\"jcs-sha256-r0.1\",\"hash\":\"e09fddcb070287ec6fd765aed388d7de0be05455c2468ca22d3e2ca50e1a28ab\",\"id\":\"rec-0001\",\"payload\":{\"note\":\"genesis\"},\"prev\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"schema\":\"op-evidence.record.1\",\"type\":\"demo.record\"}",
+      "record_admission": "reject",
+      "rule": "D-3 unknown top-level"
+    },
+    {
+      "id": "reject-case-variant",
+      "layer": "record",
+      "raw_input": "{\"ID\":\"x\",\"admitted_at\":\"2026-12-21T23:11:55Z\",\"canon\":\"jcs-sha256-r0.1\",\"hash\":\"e09fddcb070287ec6fd765aed388d7de0be05455c2468ca22d3e2ca50e1a28ab\",\"id\":\"rec-0001\",\"payload\":{\"note\":\"genesis\"},\"prev\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"schema\":\"op-evidence.record.1\",\"type\":\"demo.record\"}",
+      "record_admission": "reject",
+      "rule": "D-3 no aliases"
+    },
+    {
+      "id": "reject-both-payload-forms",
+      "layer": "record",
+      "raw_input": "{\"admitted_at\":\"2026-12-21T23:11:55Z\",\"canon\":\"jcs-sha256-r0.1\",\"hash\":\"e09fddcb070287ec6fd765aed388d7de0be05455c2468ca22d3e2ca50e1a28ab\",\"id\":\"rec-0001\",\"payload\":{\"note\":\"genesis\"},\"payload_ref\":\"sha-256:0000000000000000000000000000000000000000000000000000000000000000\",\"prev\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"schema\":\"op-evidence.record.1\",\"type\":\"demo.record\"}",
+      "record_admission": "reject",
+      "rule": "D-3 exactly one payload form"
+    },
+    {
+      "id": "reject-note-top-level",
+      "layer": "record",
+      "raw_input": "{\"admitted_at\":\"2026-12-21T23:11:55Z\",\"canon\":\"jcs-sha256-r0.1\",\"hash\":\"e09fddcb070287ec6fd765aed388d7de0be05455c2468ca22d3e2ca50e1a28ab\",\"id\":\"rec-0001\",\"note\":\"x\",\"payload\":{\"note\":\"genesis\"},\"prev\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"schema\":\"op-evidence.record.1\",\"type\":\"demo.record\"}",
+      "record_admission": "reject",
+      "rule": "D-3 note not core"
+    }
+  ]
+}
