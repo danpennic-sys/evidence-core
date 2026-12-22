@@ -45,7 +45,7 @@ pub trait Replayable {
 
 /// Pure verification function.
 /// Hash recomputation matches EvidencePack::new / canonicalization.md v3 §3.2.
-pub fn verify_pack<R: Replayable>(
+pub fn verify_pack<R: Replayable + ?Sized>(
     pack: &EvidencePack,
     replayer: Option<&R>,
     expected_invariants: Option<&[String]>,
@@ -187,7 +187,7 @@ pub fn load_pack(path: &str) -> Result<EvidencePack, VerifyError> {
     serde_json::from_str(&data).map_err(|e| VerifyError::Load(e.to_string()))
 }
 
-pub fn verify_pack_file<R: Replayable>(
+pub fn verify_pack_file<R: Replayable + ?Sized>(
     path: &str,
     replayer: Option<&R>,
     expected_invariants: Option<&[String]>,
