@@ -84,3 +84,10 @@ After a paid webhook the EvidencePack is written. Call `append_atom_default` on 
 - Atoms are immutable once written.
 - Only `chain-head.json` is mutable.
 - Signature remains placeholder until Ed25519 / PQC keys land.
+
+## D-6 layout note (2026-12-22)
+This repo is the OP-EVIDENCE implementation home. `stripe-service/` is a
+consumer service kept in-tree but excluded from the Cargo workspace so
+workspace builds/tests do not require OpenSSL. Spec + vectors canonical
+home is proposed as `op-evidence-001`; final D-6 adoption is Daniel's
+merge word.
