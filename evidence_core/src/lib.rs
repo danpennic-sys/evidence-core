@@ -5,6 +5,7 @@ pub mod d3_jcs;
 pub mod atom;
 pub mod keys;
 pub mod verify;
+pub mod replay;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
