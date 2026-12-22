@@ -9,8 +9,19 @@
 //! proper UTF-8 + surrogate-pair in scanner, 64-hex validation for prev/hash,
 //! GENESIS mapped to 64 zeros in from_evidence_pack (literal rejected at admission),
 //! payload_ref must be sha-256:<64-hex>, emit_jcs public.
+//!
+//! Patched 2026-12-22 per red-team: `D3Record::admit(raw)` is the single
+//! admission entrypoint for untrusted raw records (raw-token scanner, then
+//! present-but-null optional-field rejection, then hash presence +
+//! `verify_hash`). Bare serde deserialization is NOT admission: it cannot
+//! see duplicate keys or raw number tokens, so it only validates record
+//! semantics (custom Deserialize) and never checks the hash. `seal` refuses
+//! to re-seal. Identity fields must be non-empty without whitespace/control,
+//! metadata must be an object not shadowing core field names, field names
+//! must be non-empty, and admitted_at must be exactly
+//! `YYYY-MM-DDTHH:MM:SS[.fraction]Z` (no offset/lowercase/space/leap-second).
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use unicode_normalization::is_nfc;
 
@@ -26,8 +37,7 @@ const MAX_DEPTH: usize = 128;
 /// 64 zero bytes as lowercase hex (D-3 genesis prev).
 const GENESIS_PREV: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct D3Record {
     pub id: String,
     pub schema: String,
@@ -48,7 +58,70 @@ pub struct D3Record {
     pub metadata: Option<serde_json::Value>,
 }
 
+/// Semantic validation on deserialize (defense in depth). This is not
+/// admission: raw-token rules (duplicate keys, number forms) and hash
+/// verification require `D3Record::admit`.
+impl<'de> Deserialize<'de> for D3Record {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Helper {
+            id: String,
+            schema: String,
+            admitted_at: String,
+            #[serde(rename = "type")]
+            typ: String,
+            payload: Option<serde_json::Value>,
+            payload_ref: Option<String>,
+            canon: String,
+            hash: Option<String>,
+            prev: String,
+            label: Option<String>,
+            metadata: Option<serde_json::Value>,
+        }
+        let h = Helper::deserialize(deserializer)?;
+        let rec = D3Record {
+            id: h.id, schema: h.schema, admitted_at: h.admitted_at, typ: h.typ,
+            payload: h.payload, payload_ref: h.payload_ref, canon: h.canon,
+            hash: h.hash, prev: h.prev, label: h.label, metadata: h.metadata,
+        };
+        validate_record(&rec).map_err(serde::de::Error::custom)?;
+        Ok(rec)
+    }
+}
+
 impl D3Record {
+    /// Admit an untrusted raw D-3 record. Single entrypoint: raw-token
+    /// scanner first (duplicate keys, number forms, surrogates, depth,
+    /// trailing data), then structural parse, present-but-null optional
+    /// fields rejected, hash required and verified against recomputation.
+    pub fn admit(raw: &str) -> Result<Self, String> {
+        reject_forbidden_tokens(raw)?;
+        let value: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        let obj = value.as_object().ok_or("record must be a JSON object")?;
+        for k in ["payload", "payload_ref", "hash", "label", "metadata"] {
+            if obj.get(k) == Some(&serde_json::Value::Null) {
+                return Err(format!("optional field {k} present but null"));
+            }
+        }
+        let rec: Self = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+        rec.verify_hash()?;
+        Ok(rec)
+    }
+
+    /// Verify the stored hash equals the recomputed hash. Absent hash fails.
+    pub fn verify_hash(&self) -> Result<(), String> {
+        let stored = self.hash.as_deref().ok_or("hash required for admission")?;
+        if self.compute_hash()? != stored {
+            return Err("hash mismatch".into());
+        }
+        Ok(())
+    }
+
     /// Map an existing EvidencePack into a D-3 record.
     /// EvidencePack fields go inside `payload`. Signature is not a top-level field.
     ///
@@ -71,10 +144,16 @@ impl D3Record {
             pack.hash_chain.prev_hash.clone()
         };
 
+        // EvidencePack timestamps carry a +00:00 offset; D-3 requires Z form.
+        let admitted_at = chrono::DateTime::parse_from_rfc3339(&pack.created_at_utc)
+            .map(|dt| dt.with_timezone(&chrono::Utc)
+                .format("%Y-%m-%dT%H:%M:%S%.fZ").to_string())
+            .unwrap_or_else(|_| pack.created_at_utc.clone());
+
         Self {
             id: pack.pack_id.clone(),
             schema: schema.to_string(),
-            admitted_at: pack.created_at_utc.clone(),
+            admitted_at,
             typ: typ.to_string(),
             payload: Some(payload),
             payload_ref: None,
@@ -99,8 +178,12 @@ impl D3Record {
         Ok(format!("{:x}", hasher.finalize()))
     }
 
-    /// Set `hash` from the computed value.
+    /// Set `hash` from the computed value. Refuses to re-seal: overwriting
+    /// an existing hash would launder a tampered record.
     pub fn seal(&mut self) -> Result<(), String> {
+        if self.hash.is_some() {
+            return Err("already sealed; refusing to re-seal".into());
+        }
         self.hash = Some(self.compute_hash()?);
         Ok(())
     }
@@ -121,6 +204,38 @@ pub fn jcs_serialize_strict(record: &D3Record) -> Result<Vec<u8>, String> {
 }
 
 fn validate_record(r: &D3Record) -> Result<(), String> {
+    for (name, v) in [("id", &r.id), ("schema", &r.schema), ("type", &r.typ)] {
+        if v.is_empty() || v.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(format!("{name} must be non-empty, no whitespace/control"));
+        }
+        if !is_nfc(v) {
+            return Err(format!("{name} not NFC"));
+        }
+    }
+    if let Some(ref label) = r.label {
+        if label.trim().is_empty() || !is_nfc(label) {
+            return Err("label must be non-empty NFC if present".into());
+        }
+    }
+    // Metadata is extension space; it must not shadow core interpretation.
+    if let Some(ref m) = r.metadata {
+        let obj = m.as_object().ok_or("metadata must be a JSON object")?;
+        for k in obj.keys() {
+            if matches!(k.as_str(), "id" | "schema" | "admitted_at" | "type"
+                | "payload" | "payload_ref" | "canon" | "hash" | "prev"
+                | "label" | "metadata" | "signature") {
+                return Err(format!("metadata must not shadow core field: {k}"));
+            }
+        }
+    }
+    // Nested content must itself be emittable (keys, NFC, numbers, depth),
+    // so deserialize-time validation cannot be bypassed by skipping hashing.
+    if let Some(ref p) = r.payload {
+        emit_jcs(p, 1)?;
+    }
+    if let Some(ref m) = r.metadata {
+        emit_jcs(m, 1)?;
+    }
     if r.canon != CANON_JCS_SHA256_R0_1 {
         return Err(format!("unsupported canon: {}", r.canon));
     }
@@ -167,8 +282,29 @@ fn is_sha256_ref(s: &str) -> bool {
 }
 
 fn is_rfc3339_utc(s: &str) -> bool {
-    // Minimal check: ends with Z and parses as chrono.
-    s.ends_with('Z') && chrono::DateTime::parse_from_rfc3339(s).is_ok()
+    // Exactly YYYY-MM-DDTHH:MM:SS[.fraction]Z. Chrono alone also accepts
+    // lowercase t, space separator, and leap second 60; all rejected here
+    // so one instant has one admitted spelling class (fraction aside).
+    let b = s.as_bytes();
+    if b.len() < 20 || b[4] != b'-' || b[7] != b'-' || b[10] != b'T'
+        || b[13] != b':' || b[16] != b':' || b[b.len() - 1] != b'Z' {
+        return false;
+    }
+    let digits = |r: std::ops::Range<usize>| b[r].iter().all(|c| c.is_ascii_digit());
+    if !digits(0..4) || !digits(5..7) || !digits(8..10) || !digits(11..13)
+        || !digits(14..16) || !digits(17..19) {
+        return false;
+    }
+    if b[17] > b'5' {
+        return false; // leap second 60 not admitted
+    }
+    if b.len() > 20 {
+        // fraction: '.' + 1+ digits, then Z
+        if b[19] != b'.' || b.len() < 22 || !digits(20..b.len() - 1) {
+            return false;
+        }
+    }
+    chrono::DateTime::parse_from_rfc3339(s).is_ok()
 }
 
 /// Public JCS emitter for arbitrary values (enables generic vectors).
@@ -243,7 +379,7 @@ pub fn emit_jcs(v: &serde_json::Value, depth: usize) -> Result<Vec<u8>, String> 
 }
 
 fn is_printable_ascii(s: &str) -> bool {
-    s.bytes().all(|b| (0x21..=0x7E).contains(&b))
+    !s.is_empty() && s.bytes().all(|b| (0x21..=0x7E).contains(&b))
 }
 
 /// Exact RFC 8785 / ECMAScript minimal escaping.
@@ -474,10 +610,24 @@ fn scan_string(bytes: &[u8], i: &mut usize) -> Result<String, String> {
                 }
             }
             _ => {
-                // Proper UTF-8 code point
-                let remaining = &bytes[*i..];
-                let s = std::str::from_utf8(remaining).map_err(|_| "invalid UTF-8 in string")?;
+                // Proper UTF-8 code point, decoded in O(1): validating the
+                // whole remaining input per char would be O(n^2) on a long
+                // string (adversarial DoS).
+                let lead = bytes[*i];
+                let len = if lead < 0x80 { 1 }
+                    else if lead >> 5 == 0b110 { 2 }
+                    else if lead >> 4 == 0b1110 { 3 }
+                    else if lead >> 3 == 0b11110 { 4 }
+                    else { return Err("invalid UTF-8 in string".into()) };
+                if *i + len > bytes.len() {
+                    return Err("invalid UTF-8 in string".into());
+                }
+                let s = std::str::from_utf8(&bytes[*i..*i + len])
+                    .map_err(|_| "invalid UTF-8 in string")?;
                 let ch = s.chars().next().ok_or("invalid UTF-8 in string")?;
+                if ch.len_utf8() != len {
+                    return Err("invalid UTF-8 in string".into());
+                }
                 if (ch as u32) < 0x20 {
                     return Err("unescaped control in string".into());
                 }
